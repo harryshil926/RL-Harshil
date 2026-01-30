@@ -88,6 +88,20 @@ def create_local_venv(
     #  https://docs.astral.sh/uv/concepts/projects/config/#project-environment-path
     env["UV_PROJECT_ENVIRONMENT"] = venv_path
 
+    # Ensure TORCH_CUDA_ARCH_LIST is set to avoid GPU detection during build
+    # This is needed for packages like nv-grouped-gemm that try to detect GPU capabilities
+    # during build but may not have GPU access in Ray workers
+    # The value should already be set by create_local_venv_on_each_node, but set a fallback
+    # if called directly
+    if "TORCH_CUDA_ARCH_LIST" not in env:
+        # Use common architectures as fallback (covers most modern GPUs)
+        # 8.6=V100, 8.9=A100, 9.0=H100, 10.0=RTX 40xx/50xx
+        env["TORCH_CUDA_ARCH_LIST"] = "8.6 8.9 9.0 10.0"
+        logger.warning(
+            "TORCH_CUDA_ARCH_LIST not set, using default: "
+            f"{env['TORCH_CUDA_ARCH_LIST']}. Set TORCH_CUDA_ARCH_LIST manually if needed."
+        )
+
     # Split the py_executable into command and arguments
     exec_cmd = shlex.split(py_executable)
     # Command doesn't matter, since `uv` syncs the environment no matter the command.
@@ -158,6 +172,33 @@ def create_local_venv_on_each_node(py_executable: str, venv_name: str):
     Returns:
         str: Path to the python executable in the created virtual environment
     """
+    # Set TORCH_CUDA_ARCH_LIST if not already set to avoid GPU detection during build
+    # This is needed for packages like nv-grouped-gemm that try to detect GPU capabilities
+    # during build but may not have GPU access in Ray workers
+    if "TORCH_CUDA_ARCH_LIST" not in os.environ:
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                archs = set()
+                for i in range(torch.cuda.device_count()):
+                    arch = torch.cuda.get_device_capability(i)
+                    arch_str = f"{arch[0]}.{arch[1]}"
+                    archs.add(arch_str)
+                if archs:
+                    os.environ["TORCH_CUDA_ARCH_LIST"] = " ".join(sorted(archs))
+                    logger.info(
+                        f"Detected CUDA architectures: {os.environ['TORCH_CUDA_ARCH_LIST']}"
+                    )
+        except Exception:
+            # If GPU detection fails, use common architectures as fallback
+            # This covers most modern GPUs (9.0=H100, 10.0=RTX 40xx/50xx, 8.9=A100, 8.6=V100)
+            os.environ["TORCH_CUDA_ARCH_LIST"] = "8.6 8.9 9.0 10.0"
+            logger.warning(
+                "Could not detect GPU architectures, using default TORCH_CUDA_ARCH_LIST="
+                f"{os.environ['TORCH_CUDA_ARCH_LIST']}. Set TORCH_CUDA_ARCH_LIST manually if needed."
+            )
+
     # Determine the number of alive Ray nodes
     nodes = [n for n in ray.nodes() if n.get("Alive", False)]
     num_nodes = len(nodes)

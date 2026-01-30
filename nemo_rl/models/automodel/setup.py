@@ -113,18 +113,20 @@ def validate_and_prepare_config(
     # so we need to set it to None if sequence packing is disabled
     # See https://github.com/NVIDIA-NeMo/Automodel/blob/7e748be260651349307862426c0c168cebdeeec3/nemo_automodel/components/_transformers/auto_model.py#L180
     cp_size_cfg = config["dtensor_cfg"]["context_parallel_size"]
-    attn_impl = (
+    default_attn_impl = (
         "flash_attention_2"
         if (enable_seq_packing and cp_size_cfg == 1)
         else ("sdpa" if cp_size_cfg > 1 else None)
     )
 
     # Load model config
+    # Allow hf_config_overrides to override attn_implementation if specified
+    attn_impl = hf_config_overrides.pop("attn_implementation", default_attn_impl)
     model_config = AutoConfig.from_pretrained(
         model_name,
         torch_dtype=torch.float32,  # Always load in float32 for master weights
         trust_remote_code=True,
-        attn_implementation="flash_attention_2" if enable_seq_packing else None,
+        attn_implementation=attn_impl,
         **hf_config_overrides,
     )
 
